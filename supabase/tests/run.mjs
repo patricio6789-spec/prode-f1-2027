@@ -132,7 +132,10 @@ await ok('pregunta de test: solo admin, validaciones y bloqueo tras la primera r
   const future = new Date(Date.now() + 864e5).toISOString();
   await fails(save('lucas', 'TST-D2', 'X', ['A', 'B'], future), 'Solo admin');
   await fails(save('pato', 'TST-D2', '', ['A', 'B'], future), 'Falta el texto');
-  await fails(save('pato', 'TST-D2', 'X', ['A'], future), 'entre 2 y 8');
+  await fails(save('pato', 'TST-D2', 'X', ['A'], future), 'entre 2 y 22');
+  const pilotos = Array.from({ length: 22 }, (_, i) => `Piloto ${i + 1}`);
+  await fails(save('pato', 'TST-D2', 'X', [...pilotos, 'Piloto 23'], future), 'entre 2 y 22');
+  await save('pato', 'TST-D2', 'Vuelta rápida (ejemplo)', pilotos, future);
   await fails(save('pato', 'TST-D2', 'X', ['A', 'a '], future), 'repetidas');
   await fails(save('pato', 'TST-D2', 'X', ['A', ' '], future), 'vacía');
   await fails(save('pato', 'TST-D2', 'X', ['A', 'B'], new Date(Date.now() - 6e4).toISOString()), 'ya pasó');
