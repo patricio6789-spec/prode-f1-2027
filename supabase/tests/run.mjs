@@ -1,0 +1,129 @@
+// Pruebas de la base con Postgres embebido (PGlite), simulando roles de Supabase.
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync, readdirSync } from 'node:fs';
+import assert from 'node:assert/strict';
+
+const db = new PGlite();
+const dir = new URL('../migrations/', import.meta.url);
+const U = { lucas: '00000000-0000-0000-0000-000000000001', paz: '00000000-0000-0000-0000-000000000002', pato: '00000000-0000-0000-0000-000000000003', intruso: '00000000-0000-0000-0000-000000000004' };
+
+await db.exec(`
+  create role anon nologin; create role authenticated nologin;
+  create schema auth;
+  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  grant usage on schema auth, public to anon, authenticated;
+  grant execute on function auth.uid() to anon, authenticated;
+  alter default privileges in schema public grant all on tables to anon, authenticated;
+  alter default privileges in schema public grant all on sequences to anon, authenticated;
+`);
+for (const f of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) await db.exec(readFileSync(new URL(f, dir), 'utf8'));
+
+const as = async (who, sql, params) => {
+  await db.exec(`reset role; select set_config('request.jwt.claim.sub', '${who ? U[who] : ''}', false); set role ${who ? 'authenticated' : 'anon'};`);
+  try { return (await db.query(sql, params)).rows; } finally { await db.exec('reset role;'); }
+};
+const fails = async (p, msg) => { await assert.rejects(p, msg ? e => e.message.includes(msg) : undefined); };
+let n = 0; const ok = async (name, fn) => { try { await fn(); n++; console.log('OK  ', name); } catch (e) { console.log('FAIL', name, '\n     ', e.message); process.exitCode = 1; } };
+
+// Sesión de prueba abierta (como superusuario)
+await db.exec(`
+  insert into session(id, event_code, type, starts_at, closes_at) values ('TST-T0','TST','TEST_DAY', now() + interval '1 day', now() + interval '1 day');
+  insert into question(session_id, prompt, kind, options, value) values ('TST-T0','¿Equipo más rápido? (ejemplo)','choice','["Norte","Sur","Este"]',1);
+`);
+
+await ok('asociación: cada cuenta toma un jugador libre', async () => {
+  await as('lucas', `select claim_player('lucas')`);
+  await as('paz', `select claim_player('paz')`);
+  await as('pato', `select claim_player('pato')`);
+  await fails(as('intruso', `select claim_player('lucas')`), 'ya está asociado');
+  await fails(as('lucas', `select claim_player('manu')`), 'ya está asociada');
+});
+
+await ok('pregunta sin publicar no se ve ni se puede votar', async () => {
+  assert.equal((await as('lucas', `select * from question where session_id='TST-T0'`)).length, 0);
+  await fails(as('lucas', `select confirm_test_answer('TST-T0','Norte','k0')`), 'no está publicada');
+});
+
+await ok('solo el admin publica', async () => {
+  await fails(as('lucas', `select publish_question('TST-T0')`), 'Solo admin');
+  await as('pato', `select publish_question('TST-T0')`);
+  assert.equal((await as('lucas', `select * from question where session_id='TST-T0'`)).length, 1);
+});
+
+await ok('confirmar da recibo; reintento con la misma clave devuelve el mismo', async () => {
+  const [a] = await as('lucas', `select confirm_test_answer('TST-T0','Norte','k1') r`);
+  const [b] = await as('lucas', `select confirm_test_answer('TST-T0','Sur','k1') r`);
+  assert.equal(a.r.receipt, b.r.receipt); assert.equal(b.r.repeated, true);
+  const [c] = await as('lucas', `select confirm_test_answer('TST-T0','Sur','k2') r`);
+  assert.equal(c.r.version, 2);
+});
+
+await ok('respuesta vacía o inválida se rechaza y vale el envío anterior', async () => {
+  await fails(as('lucas', `select confirm_test_answer('TST-T0','','k3')`), 'vacía');
+  await fails(as('lucas', `select confirm_test_answer('TST-T0','Oeste','k4')`), 'inválida');
+  const r = await as('lucas', `select pick from current_prediction where session_id='TST-T0'`);
+  assert.deepEqual(r.map(x => x.pick), ['Sur']);
+});
+
+await ok('antes del cierre cada uno ve solo lo suyo (también Pato)', async () => {
+  await as('paz', `select confirm_test_answer('TST-T0','Norte','p1')`);
+  assert.deepEqual((await as('paz', `select player_id from current_prediction where session_id='TST-T0'`)).map(r => r.player_id), ['paz']);
+  assert.deepEqual((await as('pato', `select player_id from current_prediction where session_id='TST-T0'`)).map(r => r.player_id), []);
+  assert.equal((await as('paz', `select * from submission where player_id='lucas'`)).length, 0);
+});
+
+await ok('anon no lee nada', async () => {
+  await fails(as(null, `select * from submission`));
+  await fails(as(null, `select * from standings`));
+  await fails(as(null, `select confirm_test_answer('TST-T0','Norte','x')`));
+});
+
+await ok('nadie escribe directo en las tablas', async () => {
+  await fails(as('lucas', `insert into award(event_code,scope,player_id,kind,points) values ('TST','TST-T0','lucas','TEST',1)`));
+  await fails(as('lucas', `update player set is_admin=true where id='lucas'`), 'permission denied');
+});
+
+await db.exec(`update session set closes_at = now() - interval '1 minute' where id='TST-T0'`);
+
+await ok('después del cierre: no se vota y se ven los votos ajenos', async () => {
+  await fails(as('lucas', `select confirm_test_answer('TST-T0','Norte','k9')`), 'cerró');
+  const r = await as('paz', `select player_id, pick from current_prediction where session_id='TST-T0' order by 1`);
+  assert.deepEqual(r, [{ player_id: 'lucas', pick: 'Sur' }, { player_id: 'paz', pick: 'Norte' }]);
+});
+
+await ok('publicar dos veces: 1 punto por acertante, sin duplicar', async () => {
+  const [a] = await as('pato', `select publish_test_day('TST-T0','Sur') n`);
+  const [b] = await as('pato', `select publish_test_day('TST-T0','Sur') n`);
+  assert.equal(a.n, 1); assert.equal(b.n, 1);
+  const s = await as('paz', `select player_id, points from standings where points > 0`);
+  assert.deepEqual(s, [{ player_id: 'lucas', points: 1 }]);
+});
+
+await ok('predicción de temporada: solo la ve su dueño', async () => {
+  await as('paz', `select save_season_pick('Piloto 07','Escudería Norte')`);
+  assert.equal((await as('paz', `select * from season_pick`)).length, 1);
+  assert.equal((await as('pato', `select * from season_pick`)).length, 0);
+});
+
+await ok('recordatorio: cierre 04:30 en Buenos Aires → 21:00 del día anterior', async () => {
+  const [r] = await as('pato', `select to_char(reminder_time('2027-03-13 04:30-03','America/Argentina/Buenos_Aires') at time zone 'America/Argentina/Buenos_Aires','DD HH24:MI') t`);
+  assert.equal(r.t, '12 21:00');
+  const [m] = await as('pato', `select to_char(reminder_time('2027-03-13 15:00+01','Europe/Madrid') at time zone 'Europe/Madrid','DD HH24:MI') t`);
+  assert.equal(m.t, '13 13:00');
+});
+
+await ok('cola de recordatorios: solo pendientes, solo admin, marcar dos veces no cambia', async () => {
+  await db.exec(`
+    insert into session(id, event_code, type, starts_at, closes_at) values ('TST-T1','TST','TEST_DAY', now()+interval '3 hours', now()+interval '3 hours');
+    insert into question(session_id, prompt, kind, options, value) values ('TST-T1','Ejemplo','choice','["A","B"]',1);`);
+  await as('pato', `select publish_question('TST-T1')`);
+  await as('lucas', `select confirm_test_answer('TST-T1','A','t1')`);
+  const q = await as('pato', `select player from reminder_queue() order by 1`);
+  assert.ok(!q.map(r => r.player).includes('Lucas')); assert.equal(q.length, 5);
+  await fails(as('lucas', `select * from reminder_queue()`).then(r => { if (r.length) throw new Error('vio la cola'); throw new Error('vacía'); }), 'vacía');
+  await as('pato', `select mark_reminder_sent('paz:TST-T1:close')`);
+  await as('pato', `select mark_reminder_sent('paz:TST-T1:close')`);
+  assert.equal((await as('pato', `select player from reminder_queue()`)).length, 4);
+});
+
+console.log(`\n${n} pruebas OK`);

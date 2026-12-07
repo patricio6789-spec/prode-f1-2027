@@ -1,0 +1,242 @@
+import { useCallback, useEffect, useState } from 'react'
+import { supabase, configured, fmtLocal, newKey } from './lib/supabase.js'
+
+const TZS = [
+  ['America/Argentina/Buenos_Aires', 'Buenos Aires'],
+  ['America/Asuncion', 'Asunción'],
+  ['Europe/Madrid', 'Madrid'],
+]
+
+export default function App() {
+  const [session, setSession] = useState(null)
+  const [me, setMe] = useState(undefined) // undefined = cargando, null = sin jugador
+  const [tab, setTab] = useState('tests')
+  const [err, setErr] = useState('')
+
+  useEffect(() => {
+    if (!configured) return
+    supabase.auth.getSession().then(({ data }) => setSession(data.session))
+    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s))
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  const loadMe = useCallback(async () => {
+    if (!session) return setMe(undefined)
+    const { data: pid, error: e1 } = await supabase.rpc('current_player')
+    if (e1) return setErr(e1.message)
+    if (!pid) return setMe(null)
+    const { data, error } = await supabase.from('player').select('*').eq('id', pid).maybeSingle()
+    if (error) setErr(error.message)
+    setMe(data ?? null)
+  }, [session])
+  useEffect(() => { loadMe() }, [loadMe])
+
+  if (!configured) return <Shell><p className="card">Falta configurar Supabase (VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY).</p></Shell>
+  if (!session) return <Shell><Login /></Shell>
+  if (me === undefined) return <Shell><p className="muted">Cargando…</p></Shell>
+  if (me === null) return <Shell><PickPlayer onDone={loadMe} /></Shell>
+
+  return (
+    <Shell me={me}>
+      {err && <p className="alert">{err}</p>}
+      <nav className="tabs">
+        {[['tests', 'Tests'], ['tabla', 'Tabla'], ['temporada', 'Temporada'], ['perfil', 'Perfil'], ...(me.is_admin ? [['admin', 'Admin']] : [])]
+          .map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
+      </nav>
+      {tab === 'tests' && <Tests me={me} />}
+      {tab === 'tabla' && <Standings />}
+      {tab === 'temporada' && <SeasonPick />}
+      {tab === 'perfil' && <Profile me={me} onSaved={loadMe} />}
+      {tab === 'admin' && me.is_admin && <Admin me={me} />}
+    </Shell>
+  )
+}
+
+function Shell({ me, children }) {
+  return (
+    <div className="app">
+      <header>
+        <div className="brand">PRODE <span>F1</span> 2027</div>
+        {me && <div className="who">{me.name} · {me.flag} <button className="link" onClick={() => supabase.auth.signOut()}>Salir</button></div>}
+      </header>
+      {children}
+    </div>
+  )
+}
+
+function Login() {
+  const go = () => supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: window.location.href } })
+  return (
+    <section className="hero">
+      <h1>Tests de Bahréin<br />24 al 27 de febrero</h1>
+      <p className="muted">Una pregunta por día. Cada acierto suma 1 punto directo a la general.</p>
+      <button className="primary light" onClick={go}>Entrar con Google</button>
+    </section>
+  )
+}
+
+function PickPlayer({ onDone }) {
+  const [players, setPlayers] = useState([])
+  const [err, setErr] = useState('')
+  useEffect(() => { supabase.from('player_public').select('*').order('name').then(({ data }) => setPlayers(data ?? [])) }, [])
+  const claim = async id => {
+    const { error } = await supabase.rpc('claim_player', { p_player: id })
+    if (error) return setErr(error.message)
+    onDone()
+  }
+  return (
+    <section>
+      <h1>¿Quién sos?</h1>
+      <p className="muted">Tu cuenta de Google queda asociada a un jugador. Solo Pato puede cambiarla.</p>
+      {err && <p className="alert">{err}</p>}
+      <div className="grid2">
+        {players.map(p => <button key={p.id} className="tile" onClick={() => claim(p.id)}><b>{p.name}</b><small>{p.flag}</small></button>)}
+      </div>
+    </section>
+  )
+}
+
+function Tests({ me }) {
+  const [days, setDays] = useState([])
+  const [mine, setMine] = useState({})
+  const [others, setOthers] = useState([])
+  const load = useCallback(async () => {
+    const { data: q } = await supabase.from('question').select('*, session:session_id(id, closes_at, status)').order('session_id')
+    setDays((q ?? []).filter(d => d.session_id.startsWith('TST-D')))
+    const { data: p } = await supabase.from('current_prediction').select('*').like('session_id', 'TST-%')
+    setMine(Object.fromEntries((p ?? []).filter(r => r.player_id === me.id).map(r => [r.session_id, r])))
+    setOthers((p ?? []).filter(r => r.player_id !== me.id))
+  }, [me.id])
+  useEffect(() => { load() }, [load])
+
+  if (!days.length) return <p className="card muted">Todavía no hay preguntas publicadas.</p>
+  return days.map(d => <TestDay key={d.session_id} q={d} me={me} mine={mine[d.session_id]} others={others.filter(o => o.session_id === d.session_id)} onSaved={load} />)
+}
+
+function TestDay({ q, me, mine, others, onSaved }) {
+  const [choice, setChoice] = useState(mine?.pick ?? null)
+  const [key, setKey] = useState(newKey)
+  const [msg, setMsg] = useState('')
+  const closed = new Date(q.session.closes_at) <= new Date()
+  const draft = choice && choice !== mine?.pick
+  const confirm = async () => {
+    const { data, error } = await supabase.rpc('confirm_test_answer', { p_session: q.session_id, p_answer: choice, p_key: key })
+    if (error) return setMsg(error.message)
+    setKey(newKey()); setMsg(''); onSaved(); if (data) setChoice(choice)
+  }
+  return (
+    <article className="card">
+      <div className="row muted small"><span>{q.session_id.replace('TST-D', 'TEST · DÍA ')}</span><span>{closed ? 'Cerrada' : `Cierra ${fmtLocal(q.session.closes_at, me.tz)} tu hora`}</span></div>
+      <h2>{q.prompt}</h2>
+      <div className="opts">
+        {(q.options ?? []).map(o => (
+          <button key={o} disabled={closed} className={choice === o ? 'opt sel' : 'opt'} onClick={() => setChoice(o)}>{o}</button>
+        ))}
+      </div>
+      {draft && !closed && <p className="draft">Borrador · todavía no enviado. Si no confirmás, no cuenta.</p>}
+      {mine && <p className="ok">✓ Confirmado: <b>{mine.pick}</b> · recibo {mine.receipt} · {fmtLocal(mine.confirmed_at, me.tz)} tu hora</p>}
+      {msg && <p className="alert">{msg}</p>}
+      {!closed && <button className="primary" disabled={!draft} onClick={confirm}>Confirmar respuesta</button>}
+      {q.real_answer && <p className="muted">Respuesta real: <b>{q.real_answer}</b></p>}
+      {closed && others.length > 0 && <p className="muted small">Otros: {others.map(o => `${o.player_id} → ${o.pick}`).join(' · ')}</p>}
+    </article>
+  )
+}
+
+function Standings() {
+  const [rows, setRows] = useState([])
+  useEffect(() => { supabase.from('standings').select('*').order('points', { ascending: false }).then(({ data }) => setRows(data ?? [])) }, [])
+  const ranked = rows.map(r => ({ ...r, pos: 1 + rows.filter(o => o.points > r.points).length }))
+  return (
+    <section className="card">
+      <h2>Campeonato</h2>
+      {ranked.map(r => {
+        const pos = r.pos
+        return <div key={r.player_id} className="line"><span className="muted">{pos}</span><span className="grow">{r.name} <small className="muted">{r.flag}</small></span><b>{r.points}</b></div>
+      })}
+    </section>
+  )
+}
+
+function SeasonPick() {
+  const [d, setD] = useState(''); const [c, setC] = useState(''); const [msg, setMsg] = useState('')
+  useEffect(() => { supabase.from('season_pick').select('*').maybeSingle().then(({ data }) => { if (data) { setD(data.driver_champion); setC(data.constructor_champion) } }) }, [])
+  const save = async () => {
+    const { error } = await supabase.rpc('save_season_pick', { p_driver: d, p_constructor: c })
+    setMsg(error ? error.message : '✓ Guardado en sobre cerrado. Se abre en la gala final.')
+  }
+  return (
+    <section className="card">
+      <h2>Predicciones de temporada</h2>
+      <p className="muted small">Sin puntos. Nadie las ve hasta la gala. Se pueden cambiar hasta el cierre previo al primer GP.</p>
+      <label>Campeón de pilotos<input value={d} onChange={e => setD(e.target.value)} /></label>
+      <label>Campeón de constructores<input value={c} onChange={e => setC(e.target.value)} /></label>
+      <button className="primary" disabled={!d || !c} onClick={save}>Confirmar</button>
+      {msg && <p className={msg.startsWith('✓') ? 'ok' : 'alert'}>{msg}</p>}
+    </section>
+  )
+}
+
+function Profile({ me, onSaved }) {
+  const [tz, setTz] = useState(me.tz); const [wa, setWa] = useState(me.whatsapp ?? ''); const [msg, setMsg] = useState('')
+  const save = async () => {
+    const { error } = await supabase.rpc('update_profile', { p_tz: tz, p_whatsapp: wa })
+    setMsg(error ? error.message : '✓ Guardado'); if (!error) onSaved()
+  }
+  return (
+    <section className="card">
+      <h2>Perfil</h2>
+      <label>Huso horario<select value={tz} onChange={e => setTz(e.target.value)}>{TZS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+      <label>WhatsApp (con código de país, ej. +5491122334455)<input value={wa} onChange={e => setWa(e.target.value)} inputMode="tel" /></label>
+      <button className="primary" onClick={save}>Guardar</button>
+      {msg && <p className={msg.startsWith('✓') ? 'ok' : 'alert'}>{msg}</p>}
+    </section>
+  )
+}
+
+function Admin({ me }) {
+  const [qs, setQs] = useState([]); const [queue, setQueue] = useState([]); const [msg, setMsg] = useState('')
+  const [real, setReal] = useState({})
+  const load = useCallback(async () => {
+    const { data } = await supabase.from('question').select('*, session:session_id(closes_at, status)').order('session_id')
+    setQs(data ?? [])
+    const { data: r } = await supabase.rpc('reminder_queue'); setQueue(r ?? [])
+  }, [])
+  useEffect(() => { load() }, [load])
+  const call = async (fn, args, ok) => { const { data, error } = await supabase.rpc(fn, args); setMsg(error ? error.message : ok(data)); load() }
+  const wa = r => `https://wa.me/${(r.whatsapp ?? '').replace(/\D/g, '')}?text=${encodeURIComponent(r.message)}`
+  return (
+    <section>
+      {msg && <p className="card">{msg}</p>}
+      <div className="card">
+        <h2>Cola de recordatorios</h2>
+        {!queue.length && <p className="muted small">Nada pendiente.</p>}
+        {queue.map(r => (
+          <div key={r.dedupe_key} className="line">
+            <span className="grow">{r.player} · {fmtLocal(r.send_at, me.tz)} tu hora</span>
+            {r.whatsapp ? <a className="btn" href={wa(r)} target="_blank" rel="noreferrer">Abrir WhatsApp</a> : <small className="muted">sin número</small>}
+            <button className="btn" onClick={() => call('mark_reminder_sent', { p_key: r.dedupe_key }, () => 'Marcado como enviado')}>Enviado</button>
+          </div>
+        ))}
+      </div>
+      <div className="card">
+        <h2>Preguntas de tests</h2>
+        {qs.map(q => (
+          <div key={q.session_id} className="block">
+            <div className="row"><b>{q.session_id}</b><span className="muted small">{q.session.status} · cierra {fmtLocal(q.session.closes_at, me.tz)}</span></div>
+            <p>{q.prompt}</p>
+            {!q.published_at && <button className="btn" onClick={() => call('publish_question', { p_session: q.session_id }, () => 'Pregunta publicada y recordatorios en cola')}>Publicar pregunta</button>}
+            {q.published_at && (
+              <div className="row">
+                <select value={real[q.session_id] ?? q.real_answer ?? ''} onChange={e => setReal({ ...real, [q.session_id]: e.target.value })}>
+                  <option value="">Respuesta real…</option>{(q.options ?? []).map(o => <option key={o}>{o}</option>)}
+                </select>
+                <button className="btn" disabled={!real[q.session_id]} onClick={() => call('publish_test_day', { p_session: q.session_id, p_real: real[q.session_id] }, n => `Publicado: ${n} acertante(s) con 1 punto`)}>Publicar resultado</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}

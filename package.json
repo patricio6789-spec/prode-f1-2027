@@ -1,0 +1,1 @@
+{"name":"prode-f1-2027","private":true,"type":"module","scripts":{"test:db":"node supabase/tests/run.mjs"},"devDependencies":{"@electric-sql/pglite":"^0.6.2"}}
