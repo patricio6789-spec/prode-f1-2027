@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase, configured, fmtLocal, newKey } from './lib/supabase.js'
+import { localInputToUtc, utcToLocalInput } from './lib/time.js'
 
 const TZS = [
   ['America/Argentina/Buenos_Aires', 'Buenos Aires'],
@@ -195,19 +196,21 @@ function Profile({ me, onSaved }) {
 }
 
 function Admin({ me }) {
-  const [qs, setQs] = useState([]); const [queue, setQueue] = useState([]); const [msg, setMsg] = useState('')
-  const [real, setReal] = useState({})
+  const [days, setDays] = useState([]); const [queue, setQueue] = useState([]); const [msg, setMsg] = useState('')
   const load = useCallback(async () => {
-    const { data } = await supabase.from('question').select('*, session:session_id(closes_at, status)').order('session_id')
-    setQs(data ?? [])
+    const { data: ss } = await supabase.from('session').select('id, closes_at, status').eq('type', 'TEST_DAY').like('id', 'TST-D%').order('id')
+    const { data: qs } = await supabase.from('question').select('*').like('session_id', 'TST-D%')
+    const { data: votes } = await supabase.rpc('answered_sessions')
+    const byId = Object.fromEntries((qs ?? []).map(q => [q.session_id, q]))
+    setDays((ss ?? []).map(s => ({ ...s, q: byId[s.id] ?? null, answered: (votes ?? []).includes(s.id) })))
     const { data: r } = await supabase.rpc('reminder_queue'); setQueue(r ?? [])
   }, [])
   useEffect(() => { load() }, [load])
-  const call = async (fn, args, ok) => { const { data, error } = await supabase.rpc(fn, args); setMsg(error ? error.message : ok(data)); load() }
+  const call = async (fn, args, ok) => { const { data, error } = await supabase.rpc(fn, args); setMsg(error ? '✗ ' + error.message : ok(data)); load(); return !error }
   const wa = r => `https://wa.me/${(r.whatsapp ?? '').replace(/\D/g, '')}?text=${encodeURIComponent(r.message)}`
   return (
     <section>
-      {msg && <p className="card">{msg}</p>}
+      {msg && <p className={msg.startsWith('✗') ? 'alert' : 'ok'}>{msg}</p>}
       <div className="card">
         <h2>Cola de recordatorios</h2>
         {!queue.length && <p className="muted small">Nada pendiente.</p>}
@@ -215,28 +218,47 @@ function Admin({ me }) {
           <div key={r.dedupe_key} className="line">
             <span className="grow">{r.player} · {fmtLocal(r.send_at, me.tz)} tu hora</span>
             {r.whatsapp ? <a className="btn" href={wa(r)} target="_blank" rel="noreferrer">Abrir WhatsApp</a> : <small className="muted">sin número</small>}
-            <button className="btn" onClick={() => call('mark_reminder_sent', { p_key: r.dedupe_key }, () => 'Marcado como enviado')}>Enviado</button>
+            <button className="btn" onClick={() => call('mark_reminder_sent', { p_key: r.dedupe_key }, () => '✓ Marcado como enviado')}>Enviado</button>
           </div>
         ))}
       </div>
-      <div className="card">
-        <h2>Preguntas de tests</h2>
-        {qs.map(q => (
-          <div key={q.session_id} className="block">
-            <div className="row"><b>{q.session_id}</b><span className="muted small">{q.session.status} · cierra {fmtLocal(q.session.closes_at, me.tz)}</span></div>
-            <p>{q.prompt}</p>
-            {!q.published_at && <button className="btn" onClick={() => call('publish_question', { p_session: q.session_id }, () => 'Pregunta publicada y recordatorios en cola')}>Publicar pregunta</button>}
-            {q.published_at && (
-              <div className="row">
-                <select value={real[q.session_id] ?? q.real_answer ?? ''} onChange={e => setReal({ ...real, [q.session_id]: e.target.value })}>
-                  <option value="">Respuesta real…</option>{(q.options ?? []).map(o => <option key={o}>{o}</option>)}
-                </select>
-                <button className="btn" disabled={!real[q.session_id]} onClick={() => call('publish_test_day', { p_session: q.session_id, p_real: real[q.session_id] }, n => `Publicado: ${n} acertante(s) con 1 punto`)}>Publicar resultado</button>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+      <h2>Preguntas de los tests</h2>
+      {days.map(d => <TestQuestionEditor key={d.id} day={d} me={me} call={call} />)}
     </section>
+  )
+}
+
+function TestQuestionEditor({ day, me, call }) {
+  const [prompt, setPrompt] = useState(day.q?.prompt ?? '')
+  const [opts, setOpts] = useState((day.q?.options ?? []).join('\n'))
+  const [close, setClose] = useState(utcToLocalInput(day.closes_at, me.tz))
+  const [real, setReal] = useState(day.q?.real_answer ?? '')
+  const options = opts.split('\n').map(o => o.trim()).filter(Boolean)
+  const closeUtc = localInputToUtc(close, me.tz)
+  const published = Boolean(day.q?.published_at)
+  const locked = day.answered
+  const save = () => call('save_test_question', { p_session: day.id, p_prompt: prompt, p_options: options, p_closes_at: closeUtc }, () => `✓ ${day.id} guardada`)
+  const label = day.id.replace('TST-D', 'Día ')
+  const state = !day.q ? 'Sin pregunta' : day.status === 'published' ? 'Resultado publicado' : published ? (locked ? 'Publicada · con respuestas' : 'Publicada') : 'Borrador'
+  return (
+    <article className="card">
+      <div className="row"><b>{label}</b><span className="muted small">{state}</span></div>
+      <label>Pregunta<textarea rows="2" value={prompt} disabled={locked} onChange={e => setPrompt(e.target.value)} placeholder="¿Qué equipo marca el mejor tiempo de la jornada?" /></label>
+      <label>Opciones, una por renglón (2 a 8)<textarea rows="4" value={opts} disabled={locked} onChange={e => setOpts(e.target.value)} placeholder={'Equipo A\nEquipo B\nOtro'} /></label>
+      <label>Cierre (tu hora)<input type="datetime-local" value={close} disabled={locked} onChange={e => setClose(e.target.value)} /></label>
+      {closeUtc && <p className="muted small">= {fmtLocal(closeUtc, 'Asia/Bahrain')} en Sakhir · {fmtLocal(closeUtc, 'Europe/Madrid')} en Madrid</p>}
+      {locked
+        ? <p className="muted small">Ya hay respuestas: la pregunta quedó fija.</p>
+        : <button className="btn" disabled={!prompt.trim() || options.length < 2 || !closeUtc} onClick={save}>{day.q ? 'Guardar cambios' : 'Guardar pregunta'}</button>}
+      {day.q && !published && <button className="primary" onClick={() => call('publish_question', { p_session: day.id }, () => `✓ ${label} publicada; recordatorios en cola`)}>Publicar pregunta</button>}
+      {published && (
+        <div className="row">
+          <select value={real} onChange={e => setReal(e.target.value)}>
+            <option value="">Respuesta real…</option>{(day.q.options ?? []).map(o => <option key={o}>{o}</option>)}
+          </select>
+          <button className="btn" disabled={!real} onClick={() => call('publish_test_day', { p_session: day.id, p_real: real }, n => `✓ Resultado publicado: ${n} acertante(s) con 1 punto`)}>Publicar resultado</button>
+        </div>
+      )}
+    </article>
   )
 }
