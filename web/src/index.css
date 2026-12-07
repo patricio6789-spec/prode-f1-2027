@@ -33,4 +33,5 @@ h1, h2 { font-family: 'Titillium Web', sans-serif; margin: 0 0 8px; line-height:
 .grow { flex: 1; }
 .block { padding: 10px 0; border-bottom: 1px solid #22252E; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+textarea { border-radius: 8px; border: 1px solid #3A3E4A; background: var(--bg); color: var(--ink); padding: 8px 10px; font: inherit; resize: vertical; }
 input, select { height: 44px; border-radius: 8px; border: 1px solid #3A3E4A; background: var(--bg); color: var(--ink); padding: 0 10px; }
