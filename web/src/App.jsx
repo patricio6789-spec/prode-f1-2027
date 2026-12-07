@@ -244,12 +244,13 @@ function TestQuestionEditor({ day, me, call }) {
     <article className="card">
       <div className="row"><b>{label}</b><span className="muted small">{state}</span></div>
       <label>Pregunta<textarea rows="2" value={prompt} disabled={locked} onChange={e => setPrompt(e.target.value)} placeholder="¿Qué equipo marca el mejor tiempo de la jornada?" /></label>
-      <label>Opciones, una por renglón (2 a 8)<textarea rows="4" value={opts} disabled={locked} onChange={e => setOpts(e.target.value)} placeholder={'Equipo A\nEquipo B\nOtro'} /></label>
+      <label>Opciones, una por renglón (2 a 22)<textarea rows="6" value={opts} disabled={locked} onChange={e => setOpts(e.target.value)} placeholder={'Equipo A\nEquipo B\nOtro'} /></label>
+      <p className="muted small">{options.length} opciones{options.length > 22 ? ' · máximo 22' : ''}</p>
       <label>Cierre (tu hora)<input type="datetime-local" value={close} disabled={locked} onChange={e => setClose(e.target.value)} /></label>
       {closeUtc && <p className="muted small">= {fmtLocal(closeUtc, 'Asia/Bahrain')} en Sakhir · {fmtLocal(closeUtc, 'Europe/Madrid')} en Madrid</p>}
       {locked
         ? <p className="muted small">Ya hay respuestas: la pregunta quedó fija.</p>
-        : <button className="btn" disabled={!prompt.trim() || options.length < 2 || !closeUtc} onClick={save}>{day.q ? 'Guardar cambios' : 'Guardar pregunta'}</button>}
+        : <button className="btn" disabled={!prompt.trim() || options.length < 2 || options.length > 22 || !closeUtc} onClick={save}>{day.q ? 'Guardar cambios' : 'Guardar pregunta'}</button>}
       {day.q && !published && <button className="primary" onClick={() => call('publish_question', { p_session: day.id }, () => `✓ ${label} publicada; recordatorios en cola`)}>Publicar pregunta</button>}
       {published && (
         <div className="row">
