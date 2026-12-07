@@ -126,4 +126,27 @@ await ok('cola de recordatorios: solo pendientes, solo admin, marcar dos veces n
   assert.equal((await as('pato', `select player from reminder_queue()`)).length, 4);
 });
 
+
+await ok('pregunta de test: solo admin, validaciones y bloqueo tras la primera respuesta', async () => {
+  const save = (who, s, prompt, opts, close) => as(who, `select save_test_question($1,$2,$3::jsonb,$4::timestamptz)`, [s, prompt, JSON.stringify(opts), close]);
+  const future = new Date(Date.now() + 864e5).toISOString();
+  await fails(save('lucas', 'TST-D2', 'X', ['A', 'B'], future), 'Solo admin');
+  await fails(save('pato', 'TST-D2', '', ['A', 'B'], future), 'Falta el texto');
+  await fails(save('pato', 'TST-D2', 'X', ['A'], future), 'entre 2 y 8');
+  await fails(save('pato', 'TST-D2', 'X', ['A', 'a '], future), 'repetidas');
+  await fails(save('pato', 'TST-D2', 'X', ['A', ' '], future), 'vacía');
+  await fails(save('pato', 'TST-D2', 'X', ['A', 'B'], new Date(Date.now() - 6e4).toISOString()), 'ya pasó');
+  await save('pato', 'TST-D2', '¿Quién da más vueltas? (ejemplo)', ['Norte', 'Sur'], future);
+  await save('pato', 'TST-D2', '¿Quién da más vueltas? (ejemplo)', ['Norte', 'Sur', 'Este'], future);
+  const [q] = await as('pato', `select options from question where session_id='TST-D2'`);
+  assert.deepEqual(q.options, ['Norte', 'Sur', 'Este']);
+  const [s] = await as('pato', `select closes_at from session where id='TST-D2'`);
+  assert.equal(new Date(s.closes_at).toISOString(), future);
+  await as('pato', `select publish_question('TST-D2')`);
+  await as('paz', `select confirm_test_answer('TST-D2','Sur','d2')`);
+  await fails(save('pato', 'TST-D2', 'Otra', ['A', 'B'], future), 'Ya hay respuestas');
+  const [a] = await as('pato', `select answered_sessions() s`); assert.ok(a.s.includes('TST-D2'));
+  const [b] = await as('lucas', `select answered_sessions() s`); assert.deepEqual(b.s, []);
+});
+
 console.log(`\n${n} pruebas OK`);
