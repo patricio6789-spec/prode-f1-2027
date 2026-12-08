@@ -152,4 +152,17 @@ await ok('pregunta de test: solo admin, validaciones y bloqueo tras la primera r
   const [b] = await as('lucas', `select answered_sessions() s`); assert.deepEqual(b.s, []);
 });
 
+
+await ok('keepalive: anon puede llamarla y sigue sin ver nada más', async () => {
+  const [r] = await as(null, `select keepalive() t`); assert.ok(r.t);
+  await fails(as(null, `select * from event`));
+});
+
+await ok('calendario 2027: 24 GP con código estable, 10 sprint, en orden', async () => {
+  const gp = await as('lucas', `select code, format, round_no from event where kind='GP' order by round_no`);
+  assert.equal(gp.length, 24); assert.equal(gp.filter(g => g.format === 'sprint').length, 10);
+  assert.deepEqual(gp.map(g => g.round_no), Array.from({ length: 24 }, (_, i) => i + 1));
+  assert.equal(gp[0].code, 'BHR'); assert.equal(gp.at(-1).code, 'ABU');
+});
+
 console.log(`\n${n} pruebas OK`);
