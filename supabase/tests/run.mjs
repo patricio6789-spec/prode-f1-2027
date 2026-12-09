@@ -165,4 +165,17 @@ await ok('calendario 2027: 24 GP con código estable, 10 sprint, en orden', asyn
   assert.equal(gp[0].code, 'BHR'); assert.equal(gp.at(-1).code, 'ABU');
 });
 
+
+await ok('horarios oficiales: hora local de cada sede → UTC, VR cierra con su carrera', async () => {
+  const t = async id => new Date((await as('lucas', `select closes_at from session where id=$1`, [id]))[0].closes_at).toISOString();
+  assert.equal(await t('BHR-R'), '2027-03-14T15:00:00.000Z');   // 18:00 en Sakhir (UTC+3)
+  assert.equal(await t('BHR-SR'), '2027-03-13T12:00:00.000Z');  // sábado 15:00
+  assert.equal(await t('AUS-Q'), '2027-04-03T05:00:00.000Z');   // 16:00 en Melbourne con horario de verano (UTC+11)
+  assert.equal(await t('AUS-R'), '2027-04-04T05:00:00.000Z');   // 15:00, ya sin horario de verano (UTC+10)
+  assert.equal(await t('LVG-R'), '2027-11-21T04:00:00.000Z');   // sábado 20:00 en Las Vegas
+  assert.equal(await t('BHR-VR_R'), await t('BHR-R'));
+  const [c] = await as('lucas', `select count(*) filter (where type='R')::int r, count(*) filter (where type='SR')::int sr, count(*) filter (where type in ('VR_R','VR_S'))::int vr from session`);
+  assert.deepEqual(c, { r: 24, sr: 10, vr: 34 });
+});
+
 console.log(`\n${n} pruebas OK`);
