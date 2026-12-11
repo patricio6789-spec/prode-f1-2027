@@ -90,7 +90,7 @@ export function AvatarEditor({ me }) {
 
 // ───────── Calendario y ficha de GP ─────────
 const SESSION_NAMES = { FP1: 'Práctica 1', FP2: 'Práctica 2', FP3: 'Práctica 3', SQ: 'Qualy sprint', SR: 'Sprint', Q: 'Qualy', R: 'Carrera' }
-const fmtDay = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('es-AR', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+const fmtDay = (d) => new Date(String(d).slice(0, 10) + 'T12:00:00Z').toLocaleDateString('es-AR', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 
 export function Calendar({ me }) {
   const [events, setEvents] = useState([]); const [open, setOpen] = useState(null)
