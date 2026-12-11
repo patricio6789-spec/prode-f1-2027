@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase, configured, fmtLocal, newKey } from './lib/supabase.js'
 import { localInputToUtc, utcToLocalInput } from './lib/time.js'
+import { PeopleProvider, PlayerName, Flag, Calendar, History, AvatarEditor } from './extras.jsx'
 
 const TZS = [
   ['America/Argentina/Buenos_Aires', 'Buenos Aires'],
@@ -38,18 +39,20 @@ export default function App() {
   if (me === null) return <Shell><PickPlayer onDone={loadMe} /></Shell>
 
   return (
-    <Shell me={me}>
+    <Shell me={me}><PeopleProvider>
       {err && <p className="alert">{err}</p>}
       <nav className="tabs">
-        {[['tests', 'Tests'], ['tabla', 'Tabla'], ['temporada', 'Temporada'], ['perfil', 'Perfil'], ...(me.is_admin ? [['admin', 'Admin']] : [])]
+        {[['tests', 'Tests'], ['calendario', 'Calendario'], ['tabla', 'Tabla'], ['historial', 'Historial'], ['temporada', 'Temporada'], ['perfil', 'Perfil'], ...(me.is_admin ? [['admin', 'Admin']] : [])]
           .map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
       </nav>
       {tab === 'tests' && <Tests me={me} />}
       {tab === 'tabla' && <Standings />}
       {tab === 'temporada' && <SeasonPick />}
       {tab === 'perfil' && <Profile me={me} onSaved={loadMe} />}
+      {tab === 'calendario' && <Calendar me={me} />}
+      {tab === 'historial' && <History />}
       {tab === 'admin' && me.is_admin && <Admin me={me} />}
-    </Shell>
+    </PeopleProvider></Shell>
   )
 }
 
@@ -58,7 +61,7 @@ function Shell({ me, children }) {
     <div className="app">
       <header>
         <div className="brand">PRODE <span>F1</span> 2027</div>
-        {me && <div className="who">{me.name} · {me.flag} <button className="link" onClick={() => supabase.auth.signOut()}>Salir</button></div>}
+        {me && <div className="who">{me.name} <Flag cc={me.flag} /> <button className="link" onClick={() => supabase.auth.signOut()}>Salir</button></div>}
       </header>
       {children}
     </div>
@@ -155,7 +158,7 @@ function Standings() {
     <>
       <section className="card">
         <h2>Campeonato</h2>
-        {rank(rows).map(r => <div key={r.player_id} className="line"><span className="muted">{r.pos}</span><span className="grow">{r.name} <small className="muted">{r.flag}</small></span><b>{r.points}</b></div>)}
+        {rank(rows).map(r => <div key={r.player_id} className="line"><span className="muted">{r.pos}</span><span className="grow"><PlayerName id={r.player_id} fallback={r.name} /></span><b>{r.points}</b></div>)}
       </section>
       {teams.length > 0 && <section className="card">
         <h2>Constructores</h2>
@@ -199,6 +202,7 @@ function Profile({ me, onSaved }) {
         <button className="primary" onClick={save}>Guardar</button>
         {msg && <p className={msg.startsWith('✓') ? 'ok' : 'alert'}>{msg}</p>}
       </section>
+      <AvatarEditor me={me} />
       {me.team_id && <TeamName me={me} />}
     </>
   )
