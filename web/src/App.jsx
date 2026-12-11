@@ -145,17 +145,23 @@ function TestDay({ q, me, mine, others, onSaved }) {
 }
 
 function Standings() {
-  const [rows, setRows] = useState([])
-  useEffect(() => { supabase.from('standings').select('*').order('points', { ascending: false }).then(({ data }) => setRows(data ?? [])) }, [])
-  const ranked = rows.map(r => ({ ...r, pos: 1 + rows.filter(o => o.points > r.points).length }))
+  const [rows, setRows] = useState([]); const [teams, setTeams] = useState([])
+  useEffect(() => {
+    supabase.from('standings').select('*').order('points', { ascending: false }).then(({ data }) => setRows(data ?? []))
+    supabase.from('team_standings').select('*').order('points', { ascending: false }).then(({ data }) => setTeams(data ?? []))
+  }, [])
+  const rank = list => list.map(r => ({ ...r, pos: 1 + list.filter(o => o.points > r.points).length }))
   return (
-    <section className="card">
-      <h2>Campeonato</h2>
-      {ranked.map(r => {
-        const pos = r.pos
-        return <div key={r.player_id} className="line"><span className="muted">{pos}</span><span className="grow">{r.name} <small className="muted">{r.flag}</small></span><b>{r.points}</b></div>
-      })}
-    </section>
+    <>
+      <section className="card">
+        <h2>Campeonato</h2>
+        {rank(rows).map(r => <div key={r.player_id} className="line"><span className="muted">{r.pos}</span><span className="grow">{r.name} <small className="muted">{r.flag}</small></span><b>{r.points}</b></div>)}
+      </section>
+      {teams.length > 0 && <section className="card">
+        <h2>Constructores</h2>
+        {rank(teams).map(t => <div key={t.team_id} className="line"><span className="muted">{t.pos}</span><span className="grow">{t.name} <small className="muted">{t.members}</small></span><b>{t.points}</b></div>)}
+      </section>}
+    </>
   )
 }
 
@@ -185,11 +191,33 @@ function Profile({ me, onSaved }) {
     setMsg(error ? error.message : '✓ Guardado'); if (!error) onSaved()
   }
   return (
+    <>
+      <section className="card">
+        <h2>Perfil</h2>
+        <label>Huso horario<select value={tz} onChange={e => setTz(e.target.value)}>{TZS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+        <label>WhatsApp (con código de país, ej. +5491122334455)<input value={wa} onChange={e => setWa(e.target.value)} inputMode="tel" /></label>
+        <button className="primary" onClick={save}>Guardar</button>
+        {msg && <p className={msg.startsWith('✓') ? 'ok' : 'alert'}>{msg}</p>}
+      </section>
+      {me.team_id && <TeamName me={me} />}
+    </>
+  )
+}
+
+function TeamName({ me }) {
+  const [team, setTeam] = useState(null); const [name, setName] = useState(''); const [msg, setMsg] = useState('')
+  useEffect(() => { supabase.from('team_standings').select('*').eq('team_id', me.team_id).maybeSingle().then(({ data }) => { setTeam(data); setName(data?.name ?? '') }) }, [me.team_id])
+  const save = async () => {
+    const { data, error } = await supabase.rpc('rename_team', { p_name: name })
+    setMsg(error ? error.message : `✓ Ahora son ${data}`)
+  }
+  if (!team) return null
+  return (
     <section className="card">
-      <h2>Perfil</h2>
-      <label>Huso horario<select value={tz} onChange={e => setTz(e.target.value)}>{TZS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
-      <label>WhatsApp (con código de país, ej. +5491122334455)<input value={wa} onChange={e => setWa(e.target.value)} inputMode="tel" /></label>
-      <button className="primary" onClick={save}>Guardar</button>
+      <h2>Tu escudería</h2>
+      <p className="muted small">{team.members}. Cualquiera de los dos puede cambiar el nombre.</p>
+      <label>Nombre<input value={name} maxLength={40} onChange={e => setName(e.target.value)} /></label>
+      <button className="primary" disabled={name.trim().length < 2 || name.trim() === team.name} onClick={save}>Guardar nombre</button>
       {msg && <p className={msg.startsWith('✓') ? 'ok' : 'alert'}>{msg}</p>}
     </section>
   )
