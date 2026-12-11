@@ -207,12 +207,13 @@ await ok('historial 2026: puntos y podio por GP, estadísticas, sin escritura', 
   await fails(as(null, `select * from hist_gp_score`));
 });
 
-await ok('estrellas: una por título; sin campeón cargado nadie tiene', async () => {
-  assert.equal((await as('paz', `select sum(titles)::int t from player_titles`))[0].t, 0);
-  await db.exec(`update hist_season set champion='pato' where year=2026`);
-  const [t] = await as('paz', `select titles, years from player_titles where player_id='pato'`);
-  assert.equal(t.titles, 1); assert.deepEqual(t.years, [2026]);
-  await db.exec(`update hist_season set champion=null where year=2026`);
+await ok('estrellas y cierre 2026: Pato campeón con 1 estrella, clasificación final oficial', async () => {
+  const t = Object.fromEntries((await as('paz', `select player_id, titles from player_titles`)).map(r => [r.player_id, r.titles]));
+  assert.deepEqual(t, { pato: 1, lucas: 0, manu: 0, juanjo: 0, paz: 0, adrian: 0 });
+  const fin = await as('paz', `select player_id, points from hist_season_standing where year=2026 order by pos`);
+  assert.deepEqual(fin.map(r => r.player_id), ['pato','juanjo','adrian','manu','paz','lucas']);
+  assert.equal(fin[1].points - fin[2].points, 3);
+  await fails(as('paz', `update hist_season_standing set points=0`));
 });
 
 await ok('foto de perfil: cada uno la suya, solo imágenes chicas', async () => {
