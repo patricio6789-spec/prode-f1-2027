@@ -195,4 +195,33 @@ await ok('escuderías: duplas del sorteo, cada uno renombra solo la suya, suman 
   assert.equal((await as('lucas', `select enabled from flag where name='constructors_enabled'`))[0]?.enabled ?? true, true);
 });
 
+
+await ok('historial 2026: puntos y podio por GP, estadísticas, sin escritura', async () => {
+  const pod = await as('paz', `select name, points, pos from hist_gp_rank where year=2026 and event_code='AUT' order by pos limit 3`);
+  assert.deepEqual(pod.map(r => [r.name, r.points, r.pos]), [['Lucas',90,1],['Pato',81,2],['Juanjo',77,3]]);
+  const [pt] = await as('paz', `select gp_wins, gps, points from hist_player_stats where player_id='pato' and year=2026`);
+  assert.equal(pt.gps, 14); assert.equal(pt.points, 880);
+  const [fp1] = await as('paz', `select count(*)::int n from hist_session_result where player_id='pato' and session='fp1' and result='win'`);
+  assert.equal(fp1.n, 10);
+  await fails(as('paz', `insert into hist_season(year) values (2025)`));
+  await fails(as(null, `select * from hist_gp_score`));
+});
+
+await ok('estrellas: una por título; sin campeón cargado nadie tiene', async () => {
+  assert.equal((await as('paz', `select sum(titles)::int t from player_titles`))[0].t, 0);
+  await db.exec(`update hist_season set champion='pato' where year=2026`);
+  const [t] = await as('paz', `select titles, years from player_titles where player_id='pato'`);
+  assert.equal(t.titles, 1); assert.deepEqual(t.years, [2026]);
+  await db.exec(`update hist_season set champion=null where year=2026`);
+});
+
+await ok('foto de perfil: cada uno la suya, solo imágenes chicas', async () => {
+  await as('lucas', `select update_avatar('data:image/webp;base64,AAAA')`);
+  assert.equal((await as('paz', `select avatar from player_public where id='lucas'`))[0].avatar, 'data:image/webp;base64,AAAA');
+  await fails(as('lucas', `select update_avatar('javascript:alert(1)')`), 'imagen');
+  await fails(as('lucas', `select update_avatar($1)`, ['data:image/png;base64,' + 'A'.repeat(160000)]), '150 KB');
+  await as('lucas', `select update_avatar(null)`);
+  assert.equal((await as('paz', `select country from event where code='SAU'`))[0].country, 'sa');
+});
+
 console.log(`\n${n} pruebas OK`);
