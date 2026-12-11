@@ -178,4 +178,21 @@ await ok('horarios oficiales: hora local de cada sede → UTC, VR cierra con su 
   assert.deepEqual(c, { r: 24, sr: 10, vr: 34 });
 });
 
+
+await ok('escuderías: duplas del sorteo, cada uno renombra solo la suya, suman sus dos pilotos', async () => {
+  const ts = await as('lucas', `select team_id, members, points from team_standings order by team_id`);
+  assert.deepEqual(ts.map(t => [t.team_id, t.members]), [['E1','Juanjo + Pato'],['E2','Lucas + Paz'],['E3','Adrián + Manu']]);
+  const sum = async ids => (await as('lucas', `select coalesce(sum(points),0)::int p from standings where player_id = any($1)`, [ids]))[0].p;
+  assert.equal(ts[1].points, await sum(['lucas','paz']));
+  assert.equal((await as('paz', `select rename_team('  Los Tifosi ')`))[0].rename_team, 'Los Tifosi');
+  assert.equal((await as('lucas', `select name from team where id='E2'`))[0].name, 'Los Tifosi');
+  await fails(as('pato', `select rename_team('los tifosi')`), 'ya lo usa');
+  await fails(as('pato', `select rename_team('x')`), 'entre 2 y 40');
+  await as('pato', `select rename_team('Scuderia Mate')`);
+  assert.equal((await as('pato', `select name from team where id='E2'`))[0].name, 'Los Tifosi');
+  await fails(as('lucas', `update team set name='hack' where id='E1'`));
+  await fails(as(null, `select * from team`));
+  assert.equal((await as('lucas', `select enabled from flag where name='constructors_enabled'`))[0]?.enabled ?? true, true);
+});
+
 console.log(`\n${n} pruebas OK`);
