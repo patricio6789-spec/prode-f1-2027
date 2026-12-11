@@ -152,6 +152,7 @@ const SES_LABEL = { fp1: 'FP1', fp2: 'FP2', fp3: 'FP3', spq: 'Qualy sprint', spr
 
 export function History() {
   const [seasons, setSeasons] = useState([]); const [stats, setStats] = useState([]); const [ses, setSes] = useState([]); const [gps, setGps] = useState([])
+  const [final, setFinal] = useState([]); const [rounds, setRounds] = useState(0)
   const [year, setYear] = useState(null)
   useEffect(() => {
     supabase.from('hist_season').select('*').order('year', { ascending: false }).then(({ data }) => { setSeasons(data ?? []); setYear(data?.[0]?.year ?? null) })
@@ -161,6 +162,8 @@ export function History() {
     supabase.from('hist_player_stats').select('*').eq('year', year).order('points', { ascending: false }).then(({ data }) => setStats(data ?? []))
     supabase.from('hist_session_result').select('session, player_id, result').eq('year', year).then(({ data }) => setSes(data ?? []))
     supabase.from('hist_gp_rank').select('*').eq('year', year).eq('pos', 1).order('round_no').then(({ data }) => setGps(data ?? []))
+    supabase.from('hist_season_standing').select('*').eq('year', year).order('pos').then(({ data }) => setFinal(data ?? []))
+    supabase.from('hist_gp').select('gp_key').eq('year', year).then(({ data }) => setRounds(data?.length ?? 0))
   }, [year])
   const season = seasons.find(s => s.year === year)
   const players = stats.map(s => s.player_id)
@@ -180,8 +183,20 @@ export function History() {
         {seasons.length > 1 && <label>Temporada<select value={year ?? ''} onChange={e => setYear(Number(e.target.value))}>{seasons.map(s => <option key={s.year}>{s.year}</option>)}</select></label>}
         {season?.note && <p className="muted small">{season.note}</p>}
       </section>
+      {final.length > 0 && <section className="card">
+        <h2>Clasificación final {year}</h2>
+        {final.map(f => (
+          <div key={f.player_id} className="line">
+            <span className="muted round">{{ 1: '🏆', 2: '🥈', 3: '🥉' }[f.pos] ?? f.pos}</span>
+            <span className="grow"><PlayerName id={f.player_id} /></span>
+            <small className="muted">{f.pos > 1 ? `−${final[0].points - f.points}` : ''}</small>
+            <b>{f.points.toLocaleString('es-AR')}</b>
+          </div>
+        ))}
+      </section>}
       <section className="card">
         <h2>Estadísticas {year}</h2>
+        {rounds > 0 && winners.length < rounds && <p className="muted small">Detalle GP por GP: {winners.length} de {rounds} fechas cargadas. Los puntos de esta tabla son solo de esas fechas.</p>}
         <div className="scroll">
           <table className="stats">
             <thead><tr><th></th><th title="GP ganados">GP 🏆</th><th>Podios</th><th>Puntos</th><th>Mejor GP</th><th>Promedio</th><th>Sesiones ganadas</th></tr></thead>
